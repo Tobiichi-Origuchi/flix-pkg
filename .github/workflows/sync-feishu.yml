@@ -18,7 +18,8 @@ jobs:
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
-          FEISHU_FOLDER_TOKEN: ${{ secrets.FEISHU_FOLDER_TOKEN }}
+          FEISHU_DOCUMENT_ID: ${{ vars.FEISHU_DOCUMENT_ID }}
+          FEISHU_LINUX_BLOCK_ID: ${{ vars.FEISHU_LINUX_BLOCK_ID }}
 
           AUR_PACKAGE_NAME: ${{ vars.AUR_PACKAGE_NAME }}
           AUR_GIT_NAME: ${{ vars.AUR_GIT_NAME }}
@@ -38,7 +39,8 @@ jobs:
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
-          FEISHU_WIN_FOLDER_TOKEN: ${{ secrets.FEISHU_WIN_FOLDER_TOKEN }}
+          FEISHU_DOCUMENT_ID: ${{ vars.FEISHU_DOCUMENT_ID }}
+          FEISHU_WIN_BLOCK_ID: ${{ vars.FEISHU_WIN_BLOCK_ID }}
 
           SCOOP_SSH_PRIVATE_KEY: ${{ secrets.SCOOP_SSH_PRIVATE_KEY }}
           SCOOP_GIT_NAME: ${{ vars.AUR_GIT_NAME }}

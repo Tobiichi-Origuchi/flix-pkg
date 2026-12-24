@@ -4,7 +4,8 @@ set -euo pipefail
 
 : "${FEISHU_APP_ID:?missing FEISHU_APP_ID}"
 : "${FEISHU_APP_SECRET:?missing FEISHU_APP_SECRET}"
-: "${FEISHU_WIN_FOLDER_TOKEN:?missing FEISHU_WIN_FOLDER_TOKEN}"
+: "${FEISHU_DOCUMENT_ID:?missing FEISHU_DOCUMENT_ID}"
+: "${FEISHU_WIN_BLOCK_ID:?missing FEISHU_WIN_BLOCK_ID}"
 : "${SCOOP_SSH_PRIVATE_KEY:?missing SCOOP_SSH_PRIVATE_KEY}"
 : "${SCOOP_GIT_NAME:?missing SCOOP_GIT_NAME}"
 : "${SCOOP_GIT_EMAIL:?missing SCOOP_GIT_EMAIL}"
@@ -27,15 +28,62 @@ get_feishu_token() {
   | jq -r '.tenant_access_token'
 }
 
-choose_latest_win_zip() {
-  jq -r '
-    .data.files
-    | map(select(.name | test("Flix-Windows.*portable.*\\.zip$"; "i")))
-    | sort_by(.modified_time | tonumber)
+get_feishu_document_blocks() {
+  local page_token=""
+  local items="[]"
+  local response=""
+  while :; do
+    local curl_args=(
+      -fsS -G
+      -H "Authorization: Bearer ${FEISHU_TOKEN}"
+      "https://open.feishu.cn/open-apis/docx/v1/documents/${FEISHU_DOCUMENT_ID}/blocks"
+      --data-urlencode "page_size=500"
+      --data-urlencode "document_revision_id=-1"
+    )
+    if [[ -n "$page_token" ]]; then
+      curl_args+=(--data-urlencode "page_token=${page_token}")
+    fi
+    response="$(curl "${curl_args[@]}")"
+    if [[ "$(jq -r '.code // -1' <<<"$response")" != "0" ]]; then
+      echo "Failed to query document blocks: $(jq -r '.msg // "unknown error"' <<<"$response")" >&2
+      exit 1
+    fi
+    items="$(jq -cn --argjson acc "$items" --argjson res "$response" \
+      '$acc + ($res.data.items // [])')"
+    if [[ "$(jq -r '.data.has_more // false' <<<"$response")" != "true" ]]; then
+      break
+    fi
+    page_token="$(jq -r '.data.page_token // empty' <<<"$response")"
+    if [[ -z "$page_token" ]]; then
+      break
+    fi
+  done
+  printf '%s' "$items"
+}
+
+select_file_block() {
+  local block_id="$1"
+  jq -r --arg block_id "$block_id" '
+    map(select(.block_id == $block_id and .block_type == 23))
     | last
-    | [.name, .token, .modified_time]
-    | @tsv
+    | if . == null then empty else [(.file.name // ""), (.file.token // "")] | @tsv end
   '
+}
+
+get_file_modified_time() {
+  local file_token="$1"
+  local response
+  response="$(curl -fsS -X POST \
+    "https://open.feishu.cn/open-apis/drive/v1/metas/batch_query" \
+    -H "Authorization: Bearer ${FEISHU_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d "$(jq -nc --arg token "$file_token" \
+      '{request_docs:[{doc_token:$token,doc_type:"file"}],with_url:false}')")"
+  if [[ "$(jq -r '.code // -1' <<<"$response")" != "0" ]]; then
+    echo "Failed to query file metadata for ${file_token}: $(jq -r '.msg // "unknown error"' <<<"$response")" >&2
+    exit 1
+  fi
+  jq -r '.data.metas[0].latest_modify_time // .data.metas[0].create_time // empty' <<<"$response"
 }
 
 extract_version_from_name() {
@@ -63,15 +111,17 @@ extract_version_from_name() {
   echo "$version"
 }
 
-echo "[1/5] Query Feishu Windows folder and check version"
+echo "[1/5] Query Feishu Windows document block and check version"
 FEISHU_TOKEN="$(get_feishu_token)"
-FILES_JSON="$(curl -fsS -X GET \
-  -H "Authorization: Bearer ${FEISHU_TOKEN}" \
-  "https://open.feishu.cn/open-apis/drive/v1/files?folder_token=${FEISHU_WIN_FOLDER_TOKEN}")"
-
-read -r FILE_NAME FILE_TOKEN MODIFIED_TIME < <(printf '%s' "$FILES_JSON" | choose_latest_win_zip)
-if [[ -z "${FILE_NAME:-}" || -z "${FILE_TOKEN:-}" || -z "${MODIFIED_TIME:-}" ]]; then
-  echo "No -portable.zip file found in folder"
+BLOCKS_JSON="$(get_feishu_document_blocks)"
+read -r FILE_NAME FILE_TOKEN < <(printf '%s' "$BLOCKS_JSON" | select_file_block "$FEISHU_WIN_BLOCK_ID")
+if [[ -z "${FILE_NAME:-}" || -z "${FILE_TOKEN:-}" ]]; then
+  echo "No file block found for block_id ${FEISHU_WIN_BLOCK_ID} in document ${FEISHU_DOCUMENT_ID}"
+  exit 1
+fi
+MODIFIED_TIME="$(get_file_modified_time "$FILE_TOKEN")"
+if [[ -z "$MODIFIED_TIME" ]]; then
+  echo "Failed to get modified time for file: $FILE_NAME"
   exit 1
 fi
 
@@ -116,7 +166,7 @@ else
 fi
 
 echo "[2/5] Download Windows portable zip"
-curl -fsS -X GET "https://open.feishu.cn/open-apis/drive/v1/files/${FILE_TOKEN}/download" \
+curl -fsS -X GET "https://open.feishu.cn/open-apis/drive/v1/medias/${FILE_TOKEN}/download" \
   -H "Authorization: Bearer ${FEISHU_TOKEN}" \
   -o "$WORKDIR/$FILE_NAME"
 
@@ -130,7 +180,7 @@ REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
 ASSET_URL="${REPO_URL}/releases/download/${RELEASE_TAG}/${PKG_BASENAME}"
 
 echo "[3/5] Publish GitHub Release for Windows"
-RELEASE_NOTES="Fetch from Feishu folder ${FEISHU_WIN_FOLDER_TOKEN}
+RELEASE_NOTES="Fetch from Feishu document ${FEISHU_DOCUMENT_ID} (block ${FEISHU_WIN_BLOCK_ID})
 
 <!-- tracking: {\"modified_time\": \"${MODIFIED_TIME}\", \"pkgrel\": ${PKGREL}} -->"
 
